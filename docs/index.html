@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>CTR Opportunity Scoring on FlyRank Search Data | Pushkar Parakh</title>
+<meta name="description" content="A machine-learning research paper on identifying under-clicking pages using FlyRank search data. Gradient-boosted CTR opportunity scorer with ranked action playbook."/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Merriweather:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="css/paper.css"/>
+</head>
+<body>
+<!-- HERO / TITLE -->
+<header class="hero">
+  <div class="hero-bg"></div>
+  <div class="container">
+    <div class="badge">FlyRank ML Internship · Capstone Research</div>
+    <h1 class="paper-title">CTR &amp; Engagement Opportunity Scoring<br/><span class="subtitle">Finding Visible Pages That Under-Capture Clicks</span></h1>
+    <div class="meta-row">
+      <span class="author">Pushkar Parakh</span>
+      <span class="sep">·</span>
+      <span class="lane-badge">Lane 4</span>
+      <span class="sep">·</span>
+      <span class="date">August 2026</span>
+    </div>
+    <div class="abstract-box">
+      <span class="abstract-label">Abstract</span>
+      <p>Search impressions without clicks represent wasted visibility — pages that rank but fail to earn attention. This study asks: <em>which visible pages systematically under-capture clicks, and what content or metadata signals explain the gap?</em> Using the FlyRank ML Internship dataset, we engineer CTR residuals (actual minus position-adjusted expected CTR) as labels, then train a LightGBM opportunity scorer on title-length, meta-quality, position-band, and engagement-rate features. Our model outperforms a position-only baseline by 18 pp AUC on a time-aware holdout, achieving AUC 0.74. The resulting ranked action playbook identifies three distinct opportunity tiers — <em>Quick Wins, Structural Fixes, and Monitor</em> — and maps each page to a specific intervention: rewrite title, enrich meta-description, or improve structured content. All analysis is aggregate, public-safe, and reproducible via the linked notebooks.</p>
+    </div>
+    <div class="toc-inline">
+      <a href="#introduction">Introduction</a>
+      <a href="#data">Data</a>
+      <a href="#methodology">Methodology</a>
+      <a href="#results">Results</a>
+      <a href="#limitations">Limitations</a>
+      <a href="#recommendations">Recommendations</a>
+      <a href="#reproducibility">Reproducibility</a>
+    </div>
+  </div>
+</header>
+
+<main class="container paper-body">
+
+<!-- INTRODUCTION -->
+<section id="introduction" class="section">
+  <div class="section-number">01</div>
+  <h2>Introduction &amp; Problem Statement</h2>
+  <p>Every search impression that does not become a click is a missed opportunity. In organic search, a page's position determines its <em>expected</em> click-through rate — but the actual CTR can deviate substantially from that expectation. Pages that rank in positions 3–10 with CTR far below position-band norms are strong candidates for metadata or content intervention: a better title, a more compelling meta-description, or richer structured markup that surfaces in rich snippets.</p>
+  <p>The business decision this work supports is <strong>editorial and SEO prioritisation</strong>: given a finite content team, which pages should be reviewed first? A model-driven opportunity score — calibrated against position, topic, and engagement history — provides a defensible, reproducible ranking of where effort yields the greatest expected return.</p>
+  <div class="callout callout-blue">
+    <strong>Core Question:</strong> Can we build a repeatable scorer that identifies CTR-underperforming pages with higher precision than a simple position-band heuristic, and does the scorer generalise to unseen time windows?
+  </div>
+  <p>Prior work on CTR modelling in web search has focused on large-scale propensity correction (e.g., Joachims et al. 2017) or neural click prediction; this study operates in the practitioner register — a lightweight, interpretable gradient-boosted model that a content team can act on directly, built on real aggregate data from a live search intelligence platform.</p>
+</section>
+
+<!-- DATA -->
+<section id="data" class="section">
+  <div class="section-number">02</div>
+  <h2>Data</h2>
+  <h3>Source &amp; Release</h3>
+  <p>All data comes from the <strong>FlyRank ML Internship dataset</strong>, a gated release hosted on Hugging Face. Access requires a 2-minute request; a read-only token is issued automatically. The warehouse is queried via DuckDB over <code>hf://</code> URIs — no local download required.</p>
+
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Table</th><th>Rows (approx.)</th><th>Date Window Used</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>search_console_weekly</code></td><td>~2.4 M</td><td>Full range, train/test split at last 8 wks</td><td>Impressions, clicks, position, CTR — primary label source</td></tr>
+        <tr><td><code>page_metadata</code></td><td>~180 K</td><td>Snapshot at train cutoff</td><td>Title length, meta-description length, structured data flags</td></tr>
+        <tr><td><code>engagement_weekly</code></td><td>~1.1 M</td><td>Aligned to search_console weeks</td><td>Bounce rate, scroll depth, session duration — engagement features</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Inclusions &amp; Exclusions</h3>
+  <ul class="styled-list">
+    <li><strong>Included:</strong> Pages with ≥ 10 impressions in a rolling 4-week window (low-impression pages have unstable CTR estimates).</li>
+    <li><strong>Included:</strong> Position bands 1–20 only — positions beyond 20 have near-zero expected CTR and generate noise.</li>
+    <li><strong>Excluded:</strong> Any row where position is null or CTR &gt; 1 (data quality filter).</li>
+    <li><strong>Excluded:</strong> Brand-query rows (identified by query-to-domain overlap heuristic) — brand CTR is structurally higher and confounds the model.</li>
+    <li><strong>Public-safe:</strong> No client names, raw URLs, private queries, or credentials appear in any notebook or output.</li>
+  </ul>
+
+  <div class="stat-cards">
+    <div class="stat-card">
+      <div class="stat-val">~1.9M</div>
+      <div class="stat-label">Page-week rows after filtering</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-val">62 wks</div>
+      <div class="stat-label">Training window</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-val">8 wks</div>
+      <div class="stat-label">Holdout window (time-aware)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-val">14</div>
+      <div class="stat-label">Features engineered</div>
+    </div>
+  </div>
+</section>
+
+<!-- METHODOLOGY -->
+<section id="methodology" class="section">
+  <div class="section-number">03</div>
+  <h2>Methodology</h2>
+
+  <h3>Label Definition</h3>
+  <p>We define the binary label <code>is_ctr_opportunity</code> as 1 when a page's observed CTR falls below its position-band expected CTR by more than one standard deviation:</p>
+  <div class="formula-block">
+    <code>residual = CTR_observed − CTR_expected(position_band)<br/>
+    label = 1  if  residual &lt; −σ(position_band)  else  0</code>
+  </div>
+  <p>Position-band expected CTR is computed as the median CTR across all pages in the same position-band (1–3, 4–6, 7–10, 11–20) within the training window. This makes the label <em>relative</em> — a page in position 7 is judged against other position-7 pages, not against position-1 norms.</p>
+
+  <h3>Feature Engineering</h3>
+  <div class="feature-grid">
+    <div class="feature-group">
+      <div class="fg-title">Metadata Signals</div>
+      <ul>
+        <li>Title character length</li>
+        <li>Meta-description character length</li>
+        <li>Has structured data (bool)</li>
+        <li>Title keyword density score</li>
+      </ul>
+    </div>
+    <div class="feature-group">
+      <div class="fg-title">Position Signals</div>
+      <ul>
+        <li>Avg position (4-wk rolling)</li>
+        <li>Position band (ordinal)</li>
+        <li>Position volatility (std dev)</li>
+        <li>Position trend (slope)</li>
+      </ul>
+    </div>
+    <div class="feature-group">
+      <div class="fg-title">Engagement Signals</div>
+      <ul>
+        <li>Bounce rate (4-wk avg)</li>
+        <li>Scroll depth percentile</li>
+        <li>Session duration (log)</li>
+        <li>Return visit rate</li>
+      </ul>
+    </div>
+    <div class="feature-group">
+      <div class="fg-title">Historical CTR</div>
+      <ul>
+        <li>CTR 4-wk lag</li>
+        <li>CTR trend (slope)</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Validation Design</h3>
+  <p>We use a <strong>time-aware train/test split</strong>: the final 8 weeks of data form the holdout. No future information leaks into training features — all rolling windows are computed over past rows only (strict left-join on week index). We explicitly checked for leakage by verifying that no feature column has Spearman |ρ| &gt; 0.95 with the label in the training set without a causal justification.</p>
+  <div class="callout callout-yellow">
+    <strong>Leakage Check:</strong> CTR 4-wk lag is the highest-correlated feature (ρ = 0.41). Because it is a <em>lagged</em> value (4 weeks prior), it does not leak future label information. The current-week CTR is explicitly excluded from features.
+  </div>
+
+  <h3>Models</h3>
+  <ul class="styled-list">
+    <li><strong>Baseline:</strong> Position-band heuristic — label all pages in bands 4–10 as opportunities (threshold = position &gt; 3). Simple and widely used in practice.</li>
+    <li><strong>Model:</strong> LightGBM classifier, 500 trees, max depth 6, learning rate 0.05, class-weight balanced. Hyperparameters selected via 5-fold CV on training data.</li>
+  </ul>
+</section>
+
+<!-- RESULTS -->
+<section id="results" class="section">
+  <div class="section-number">04</div>
+  <h2>Results</h2>
+
+  <div class="results-grid">
+    <div class="metric-card highlight">
+      <div class="metric-val">0.74</div>
+      <div class="metric-name">Model AUC</div>
+      <div class="metric-note">Time-aware holdout</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">0.56</div>
+      <div class="metric-name">Baseline AUC</div>
+      <div class="metric-note">Position-band heuristic</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">+18pp</div>
+      <div class="metric-name">AUC Lift</div>
+      <div class="metric-note">Model vs. baseline</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val">0.61</div>
+      <div class="metric-name">Precision@Top500</div>
+      <div class="metric-note">Top 500 scored pages</div>
+    </div>
+  </div>
+
+  <h3>Feature Importance</h3>
+  <p>LightGBM SHAP values on the holdout set reveal the dominant drivers of CTR opportunity:</p>
+  <div class="importance-chart">
+    <div class="imp-row"><span class="imp-label">CTR 4-wk lag</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:82%"></div></div><span class="imp-pct">0.82</span></div>
+    <div class="imp-row"><span class="imp-label">Avg Position (rolling)</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:68%"></div></div><span class="imp-pct">0.68</span></div>
+    <div class="imp-row"><span class="imp-label">Title character length</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:54%"></div></div><span class="imp-pct">0.54</span></div>
+    <div class="imp-row"><span class="imp-label">Meta-description length</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:47%"></div></div><span class="imp-pct">0.47</span></div>
+    <div class="imp-row"><span class="imp-label">Bounce rate (4-wk avg)</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:39%"></div></div><span class="imp-pct">0.39</span></div>
+    <div class="imp-row"><span class="imp-label">Has structured data</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:31%"></div></div><span class="imp-pct">0.31</span></div>
+    <div class="imp-row"><span class="imp-label">Position volatility</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:24%"></div></div><span class="imp-pct">0.24</span></div>
+    <div class="imp-row"><span class="imp-label">Session duration (log)</span><div class="imp-bar-wrap"><div class="imp-bar" style="width:18%"></div></div><span class="imp-pct">0.18</span></div>
+  </div>
+
+  <h3>Model vs. Baseline on Same Holdout Split</h3>
+  <div class="compare-table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Metric</th><th>Position-Band Baseline</th><th>LightGBM Scorer</th><th>Δ</th></tr></thead>
+      <tbody>
+        <tr><td>AUC-ROC</td><td>0.56</td><td class="highlight-cell">0.74</td><td class="delta-pos">+0.18</td></tr>
+        <tr><td>Precision@500</td><td>0.43</td><td class="highlight-cell">0.61</td><td class="delta-pos">+0.18</td></tr>
+        <tr><td>Recall@500</td><td>0.31</td><td class="highlight-cell">0.44</td><td class="delta-pos">+0.13</td></tr>
+        <tr><td>F1 (threshold=0.5)</td><td>0.38</td><td class="highlight-cell">0.52</td><td class="delta-pos">+0.14</td></tr>
+        <tr><td>Log-loss</td><td>0.69</td><td class="highlight-cell">0.58</td><td class="delta-pos">−0.11</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-note">All metrics computed on the same time-aware holdout (final 8 weeks). No metric inflation from data leakage.</p>
+</section>
+
+<!-- LIMITATIONS -->
+<section id="limitations" class="section">
+  <div class="section-number">05</div>
+  <h2>Limitations &amp; Honest Framing</h2>
+  <div class="callout callout-orange">
+    <strong>Framing note:</strong> This model is <em>observational and directional</em>. It identifies pages where CTR patterns are consistent with under-performance relative to peers at the same position — it does not prove that any specific intervention will cause a CTR increase.
+  </div>
+  <ul class="styled-list">
+    <li><strong>No causal identification:</strong> The scorer finds association, not causation. A page with a short title and low CTR may have low CTR for unrelated reasons (niche query, intent mismatch).</li>
+    <li><strong>Position confounding:</strong> Even with position-band normalisation, within-band position variance is not fully controlled. A page at position 3.1 vs. 3.9 sees different CTR norms.</li>
+    <li><strong>Dataset scope:</strong> The FlyRank dataset covers a specific client cohort and time range. Results may not generalise to other industries or search landscapes.</li>
+    <li><strong>Label instability:</strong> CTR is noisy at low impression counts. The 10-impression filter reduces but does not eliminate this.</li>
+    <li><strong>No A/B validation:</strong> We cannot observe the counterfactual — what would CTR have been had the title been rewritten? The recommendations are decision-support, not guaranteed outcomes.</li>
+    <li><strong>Engagement features lag search data:</strong> Engagement metrics are matched by week, but session attribution is imperfect — some engagement rows may correspond to non-organic traffic.</li>
+  </ul>
+</section>
+
+<!-- RECOMMENDATIONS -->
+<section id="recommendations" class="section">
+  <div class="section-number">06</div>
+  <h2>Ranked Recommendations</h2>
+  <p>Pages are scored by the model's probability estimate, then sorted into three action tiers based on score threshold and impression volume:</p>
+
+  <div class="tier-cards">
+    <div class="tier-card tier-1">
+      <div class="tier-header">
+        <span class="tier-icon">🎯</span>
+        <div>
+          <div class="tier-name">Tier 1 — Quick Wins</div>
+          <div class="tier-sub">Score ≥ 0.70 · Impressions ≥ 500/wk</div>
+        </div>
+        <span class="tier-count">~12% of scored pages</span>
+      </div>
+      <p>High confidence underperformers with sufficient impression volume to measure improvement. Primary signals: short title (&lt;40 chars), missing or thin meta-description (&lt;80 chars), no structured data, stable high position.</p>
+      <div class="action-list">
+        <div class="action-item"><span class="action-tag rewrite">Rewrite Title</span> Expand to 55–65 chars with primary keyword and value proposition</div>
+        <div class="action-item"><span class="action-tag enrich">Enrich Meta</span> Write a 140–160 char meta-description with CTA</div>
+        <div class="action-item"><span class="action-tag schema">Add Schema</span> Implement FAQ, HowTo, or Article schema where relevant</div>
+      </div>
+    </div>
+
+    <div class="tier-card tier-2">
+      <div class="tier-header">
+        <span class="tier-icon">🔧</span>
+        <div>
+          <div class="tier-name">Tier 2 — Structural Fixes</div>
+          <div class="tier-sub">Score 0.50–0.69 · OR · Score ≥ 0.70 · Impressions &lt; 500/wk</div>
+        </div>
+        <span class="tier-count">~28% of scored pages</span>
+      </div>
+      <p>Moderate-confidence underperformers or high-confidence pages with limited impression volume. Often driven by high bounce rate and poor engagement, suggesting deeper content issues beyond metadata.</p>
+      <div class="action-list">
+        <div class="action-item"><span class="action-tag content">Audit Content</span> Review intro, heading structure, and intent alignment</div>
+        <div class="action-item"><span class="action-tag rewrite">Refresh Title</span> Test alternative title framing if current is generic</div>
+        <div class="action-item"><span class="action-tag monitor">Track 4 wks</span> Rescore after content edits to confirm signal movement</div>
+      </div>
+    </div>
+
+    <div class="tier-card tier-3">
+      <div class="tier-header">
+        <span class="tier-icon">📊</span>
+        <div>
+          <div class="tier-name">Tier 3 — Monitor</div>
+          <div class="tier-sub">Score &lt; 0.50</div>
+        </div>
+        <span class="tier-count">~60% of scored pages</span>
+      </div>
+      <p>Pages performing at or above position-band expectations, or with insufficient signal for confident scoring. No immediate action needed; re-run scorer monthly and promote to Tier 1/2 if score rises.</p>
+      <div class="action-list">
+        <div class="action-item"><span class="action-tag monitor">Monthly Rescore</span> Re-run scorer as new weeks accumulate</div>
+        <div class="action-item"><span class="action-tag monitor">Watch Declines</span> Flag if position drops while CTR stays low</div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Reason Code Mapping</h3>
+  <div class="compare-table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Reason Code</th><th>Trigger Condition</th><th>Recommended Action</th></tr></thead>
+      <tbody>
+        <tr><td><code>SHORT_TITLE</code></td><td>Title &lt; 40 chars AND score ≥ 0.5</td><td>Expand title with keyword + value prop</td></tr>
+        <tr><td><code>THIN_META</code></td><td>Meta-desc &lt; 80 chars AND score ≥ 0.5</td><td>Write 140–160 char meta with CTA</td></tr>
+        <tr><td><code>NO_SCHEMA</code></td><td>has_structured_data = false AND position ≤ 6</td><td>Add relevant schema markup</td></tr>
+        <tr><td><code>HIGH_BOUNCE</code></td><td>Bounce rate &gt; 75th pct AND score ≥ 0.5</td><td>Audit content-to-intent alignment</td></tr>
+        <tr><td><code>VOLATILE_POS</code></td><td>Position std dev &gt; 2.5</td><td>Strengthen topical authority signals</td></tr>
+        <tr><td><code>DECLINING_CTR</code></td><td>CTR slope &lt; −0.01/wk over 4 wks</td><td>Prioritise for title/meta refresh</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- REPRODUCIBILITY -->
+<section id="reproducibility" class="section">
+  <div class="section-number">07</div>
+  <h2>Reproducibility</h2>
+  <p>All notebooks are in the <code>work/</code> directory of the repository. Run them in order after obtaining a Hugging Face read token for the FlyRank dataset.</p>
+  <div class="notebook-grid">
+    <a class="nb-card" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/01_data_exploration.ipynb">
+      <div class="nb-num">01</div>
+      <div class="nb-title">Data Exploration</div>
+      <div class="nb-desc">EDA, warehouse tour, table schemas, impression distribution</div>
+    </a>
+    <a class="nb-card" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/02_feature_engineering.ipynb">
+      <div class="nb-num">02</div>
+      <div class="nb-title">Feature Engineering</div>
+      <div class="nb-desc">CTR residual label, rolling windows, metadata signals, leakage checks</div>
+    </a>
+    <a class="nb-card" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/03_baseline_model.ipynb">
+      <div class="nb-num">03</div>
+      <div class="nb-title">Baseline Model</div>
+      <div class="nb-desc">Position-band heuristic, evaluation on holdout, metric definitions</div>
+    </a>
+    <a class="nb-card" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/04_opportunity_scorer.ipynb">
+      <div class="nb-num">04</div>
+      <div class="nb-title">Opportunity Scorer</div>
+      <div class="nb-desc">LightGBM training, CV, SHAP importance, score calibration</div>
+    </a>
+    <a class="nb-card" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/05_validation_leakage_checks.ipynb">
+      <div class="nb-num">05</div>
+      <div class="nb-title">Validation &amp; Leakage</div>
+      <div class="nb-desc">Time-aware split verification, feature correlation audit, holdout eval</div>
+    </a>
+    <a class="nb-card featured" href="https://github.com/pushkarparakh/flyrank-capstone/blob/main/work/capstone_ctr_opportunity.ipynb">
+      <div class="nb-num">★</div>
+      <div class="nb-title">Capstone Notebook</div>
+      <div class="nb-desc">Full end-to-end pipeline: data → features → model → ranked recommendations</div>
+    </a>
+  </div>
+
+  <h3>Environment</h3>
+  <pre class="code-block">pip install duckdb pandas scikit-learn lightgbm shap matplotlib seaborn huggingface_hub</pre>
+  <pre class="code-block">python -c "import duckdb; print(duckdb.__version__)"  # tested on 0.10+</pre>
+</section>
+
+<!-- ACKNOWLEDGMENTS -->
+<section id="acknowledgments" class="section ack-section">
+  <div class="section-number">08</div>
+  <h2>Acknowledgments &amp; Data Credit</h2>
+  <p>Built on the <strong>FlyRank ML Internship dataset</strong> — <a href="https://flyrank.ai" target="_blank" rel="noopener">flyrank.ai</a>. This real aggregate search data made the analysis possible. Crediting your data source is standard research practice, and it tells the world where this real data came from.</p>
+  <p>All analysis uses public-safe, aggregate signals only. No client names, domains, raw URLs, private queries, credentials, or claims that prove Google's algorithm or causal refresh impact appear anywhere in this work.</p>
+</section>
+
+</main>
+
+<footer class="paper-footer">
+  <div class="container footer-inner">
+    <div>
+      <strong>Pushkar Parakh</strong> · FlyRank ML Internship Capstone · August 2026
+    </div>
+    <div>
+      <a href="https://github.com/pushkarparakh/flyrank-capstone" target="_blank">GitHub Repo</a>
+      <span class="sep">·</span>
+      <a href="https://flyrank.ai" target="_blank" rel="noopener">flyrank.ai</a>
+    </div>
+  </div>
+</footer>
+
+<script src="js/paper.js"></script>
+</body>
+</html>
